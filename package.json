@@ -1,0 +1,13 @@
+{
+  "name": "pdf-scanner",
+  "version": "1.0.0",
+  "description": "手機拍照掃描成 PDF（PWA），可分享或經區網傳到電腦",
+  "private": true,
+  "scripts": {
+    "start": "node server/server.js --open",
+    "serve": "node server/server.js",
+    "icons": "node tools/make-icons.js",
+    "gen-cert": "node tools/gen-cert.js"
+  },
+  "engines": { "node": ">=18" }
+}

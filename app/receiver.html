@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>掃描 PDF · 電腦接收端</title>
+  <link rel="icon" href="/icons/icon-192.png">
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --text:#e2e8f0; --muted:#94a3b8; --accent:#38bdf8; --ok:#4ade80; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:15px/1.6 system-ui,"Microsoft JhengHei","PingFang TC",sans-serif; }
+    header { display:flex; align-items:center; gap:12px; padding:18px 28px; border-bottom:1px solid var(--line); }
+    header img { width:36px; height:36px; border-radius:8px; }
+    header h1 { margin:0; font-size:20px; }
+    header .status { margin-left:auto; color:var(--ok); font-size:14px; }
+    main { display:grid; grid-template-columns: 380px 1fr; gap:24px; padding:24px 28px; max-width:1200px; margin:0 auto; }
+    @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+    .card { background:var(--card); border-radius:16px; padding:22px; }
+    h2 { margin:0 0 12px; font-size:17px; }
+    .qr { background:#fff; border-radius:12px; padding:10px; width:100%; aspect-ratio:1; display:grid; place-items:center; }
+    .qr img { width:100%; height:100%; image-rendering:pixelated; }
+    .url { word-break:break-all; font-family:ui-monospace,Consolas,monospace; font-size:13px; background:var(--bg); padding:8px 10px; border-radius:8px; margin-top:12px; user-select:all; }
+    select { width:100%; margin-top:10px; padding:8px; background:var(--bg); color:var(--text); border:1px solid var(--line); border-radius:8px; font:inherit; }
+    ol { color:var(--muted); padding-left:20px; margin:14px 0 0; font-size:14px; }
+    .files-head { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
+    .files-head h2 { margin:0; }
+    .files-head .dir { color:var(--muted); font-size:13px; word-break:break-all; flex:1; }
+    button { font:inherit; cursor:pointer; border:0; border-radius:10px; padding:8px 14px; background:var(--accent); color:#012; font-weight:600; }
+    button.ghost { background:transparent; color:var(--accent); border:1px solid var(--line); font-weight:400; }
+    ul { list-style:none; margin:0; padding:0; }
+    li { display:flex; align-items:center; gap:12px; padding:12px; border-radius:12px; border:1px solid transparent; }
+    li:hover { background:rgba(255,255,255,.03); border-color:var(--line); }
+    li.new { animation: flash 2.5s ease-out; }
+    @keyframes flash { 0% { background:rgba(56,189,248,.35); } 100% { background:transparent; } }
+    li svg { width:34px; height:34px; flex:none; fill:none; stroke:var(--accent); stroke-width:1.8; }
+    .fname { font-weight:600; word-break:break-all; }
+    .fmeta { color:var(--muted); font-size:13px; }
+    li .grow { flex:1; min-width:0; }
+    li a { color:var(--accent); text-decoration:none; font-size:14px; }
+    .empty { color:var(--muted); text-align:center; padding:40px 0; }
+    .toast { position:fixed; right:24px; bottom:24px; background:#f8fafc; color:#0f172a; padding:12px 18px; border-radius:12px; box-shadow:0 8px 30px rgba(0,0,0,.4); opacity:0; transform:translateY(10px); transition:.3s; }
+    .toast.show { opacity:1; transform:none; }
+  </style>
+</head>
+<body>
+  <header>
+    <img src="/icons/icon-192.png" alt="">
+    <h1>掃描 PDF · 電腦接收端</h1>
+    <span class="status" id="status">● 接收中</span>
+  </header>
+  <main>
+    <section class="card">
+      <h2>📱 用手機掃描配對</h2>
+      <div class="qr"><img id="qr" alt="配對 QR Code"></div>
+      <select id="netSel" title="選擇網路介面"></select>
+      <div class="url" id="url"></div>
+      <ol>
+        <li>手機與電腦連到 <b>同一個 Wi‑Fi</b></li>
+        <li>用手機相機掃描上方 QR Code，開啟掃描 App（自動配對）</li>
+        <li>拍照 → 產生 PDF → 按「傳到電腦」</li>
+        <li>可在手機瀏覽器選單「加入主畫面」，下次直接開啟</li>
+      </ol>
+    </section>
+    <section class="card">
+      <div class="files-head">
+        <h2>已收到的 PDF</h2>
+        <span class="dir" id="dir"></span>
+        <button class="ghost" id="openDir">開啟資料夾</button>
+      </div>
+      <ul id="files"></ul>
+    </section>
+  </main>
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const $ = (s) => document.querySelector(s);
+    let state = null;
+    const fmtSize = (b) => b < 1048576 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1048576).toFixed(2)} MB`;
+    const fmtTime = (t) => new Date(t).toLocaleString('zh-TW', { hour12: false });
+    const esc = (s) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+    function showUrl(u) {
+      $('#url').textContent = u;
+      $('#qr').src = `/api/local/qr?text=${encodeURIComponent(u)}`;
+    }
+
+    function renderFiles(newName) {
+      const ul = $('#files');
+      if (!state.files.length) { ul.innerHTML = '<div class="empty">尚未收到檔案，手機傳送後會即時顯示在這裡</div>'; return; }
+      ul.innerHTML = state.files.map(f => `
+        <li class="${f.name === newName ? 'new' : ''}">
+          <svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 13h6M9 17h6"/></svg>
+          <div class="grow"><div class="fname">${esc(f.name)}</div><div class="fmeta">${fmtSize(f.size)} · ${fmtTime(f.time)}</div></div>
+          <a href="/files/${encodeURIComponent(f.name)}" target="_blank">瀏覽器開啟</a>
+          <button class="ghost" data-open="${esc(f.name)}">開啟</button>
+        </li>`).join('');
+    }
+
+    async function load(newName) {
+      state = await (await fetch('/api/local/state', { cache: 'no-store' })).json();
+      $('#dir').textContent = state.dir;
+      const all = [...state.urls, ...state.httpsUrls.map(u => ({ ...u, name: u.name + '（HTTPS）' }))];
+      const sel = $('#netSel');
+      const prev = sel.value;
+      sel.innerHTML = all.map(u => `<option value="${esc(u.url)}">${esc(u.name)} · ${esc(u.address)}</option>`).join('');
+      sel.hidden = all.length < 2;
+      if (all.length) { sel.value = all.some(u => u.url === prev) ? prev : all[0].url; showUrl(sel.value); }
+      else $('#url').textContent = '找不到區網 IP，請確認電腦已連上 Wi‑Fi 或網路線';
+      renderFiles(newName);
+    }
+
+    function toast(msg) {
+      const t = $('#toast'); t.textContent = msg; t.classList.add('show');
+      clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), 4000);
+    }
+
+    $('#netSel').addEventListener('change', (e) => showUrl(e.target.value));
+    $('#openDir').addEventListener('click', () => fetch('/api/local/open-folder', { method: 'POST' }));
+    $('#files').addEventListener('click', (e) => {
+      const n = e.target.dataset.open;
+      if (n) fetch(`/api/local/open-file?name=${encodeURIComponent(n)}`, { method: 'POST' });
+    });
+
+    const es = new EventSource('/api/local/events');
+    es.onmessage = (e) => {
+      const f = JSON.parse(e.data);
+      toast(`📄 收到：${f.name}`);
+      load(f.name);
+      if (window.Notification && Notification.permission === 'granted') new Notification('收到掃描 PDF', { body: f.name });
+    };
+    es.onerror = () => { $('#status').textContent = '● 連線中斷（接收程式是否已關閉？）'; $('#status').style.color = '#f87171'; };
+    es.onopen = () => { $('#status').textContent = '● 接收中'; $('#status').style.color = ''; };
+    if (window.Notification && Notification.permission === 'default') Notification.requestPermission();
+
+    load();
+  </script>
+</body>
+</html>
