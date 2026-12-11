@@ -1,5 +1,5 @@
 /* Service Worker：快取 App 外殼，離線也能掃描與產生 PDF */
-const CACHE = 'pdf-scanner-v1';
+const CACHE = 'pdf-scanner-v2';
 const ASSETS = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
   'js/app.js', 'js/scan.js', 'js/pdf.js', 'js/store.js',

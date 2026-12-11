@@ -31,6 +31,11 @@
     </div>
   </header>
 
+  <div id="inappBanner" class="inapp-banner" hidden>
+    <div id="inappText">目前在 App 內建瀏覽器中，相機可能無法使用。</div>
+    <a id="inappOpen" class="inapp-btn" href="#" hidden>用外部瀏覽器開啟</a>
+  </div>
+
   <main id="main">
     <section id="empty" class="empty">
       <div class="empty-art">
@@ -43,10 +48,10 @@
   </main>
 
   <nav class="bottombar">
-    <button id="btnGallery" class="bar-btn" aria-label="從相簿選取">
+    <label id="btnGallery" for="galleryInput" class="bar-btn" role="button" aria-label="從相簿選取">
       <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="M21 17l-5-5-9 8"/></svg>
       <span>相簿</span>
-    </button>
+    </label>
     <button id="btnCamera" class="shutter" aria-label="拍照掃描">
       <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
     </button>
@@ -56,8 +61,36 @@
     </button>
   </nav>
 
-  <input id="camInput" type="file" accept="image/*" capture="environment" hidden>
-  <input id="galleryInput" type="file" accept="image/*" multiple hidden>
+  <!-- 檔案欄位用「視覺隱藏」而非 display:none，部分手機瀏覽器會忽略對隱藏欄位的觸發 -->
+  <input id="camInput" class="file-input" type="file" accept="image/*" capture="environment" tabindex="-1" aria-hidden="true">
+  <input id="galleryInput" class="file-input" type="file" accept="image/*" multiple tabindex="-1" aria-hidden="true">
+
+  <!-- 內建相機取景 -->
+  <div id="camera" class="camera" hidden>
+    <video id="camVideo" playsinline muted autoplay></video>
+    <div class="cam-frame" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div id="camFlash" class="cam-flash"></div>
+    <div class="cam-top">
+      <button id="camClose" class="cam-icon" aria-label="關閉相機"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <div id="camStatus" class="cam-status">對準文件，按下快門</div>
+      <button id="camTorch" class="cam-icon" aria-label="閃光燈" hidden><svg viewBox="0 0 24 24"><path d="M13 2L5 14h6l-1 8 8-12h-6z"/></svg></button>
+    </div>
+    <div id="camError" class="cam-error" hidden>
+      <p id="camErrorText">無法開啟相機</p>
+      <label for="camInput" class="big-btn" role="button">改用系統相機拍照</label>
+    </div>
+    <div class="cam-bottom">
+      <button id="camDone" class="cam-thumb" aria-label="完成，回到頁面列表">
+        <img id="camThumb" alt="" hidden>
+        <span id="camCount">0</span>
+      </button>
+      <button id="camShutter" class="cam-shutter" aria-label="拍照"><span></span></button>
+      <label for="camInput" class="cam-sys" role="button" aria-label="使用系統相機">
+        <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>
+        <span>系統相機</span>
+      </label>
+    </div>
+  </div>
 
   <!-- 頁面編輯器 -->
   <div id="editor" class="editor" hidden>

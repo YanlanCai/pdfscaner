@@ -105,16 +105,48 @@
   }
 
   // ───────────────────────── 新增照片 ─────────────────────────
-  $('#btnCamera').addEventListener('click', () => $('#camInput').click());
-  $('#btnGallery').addEventListener('click', () => $('#galleryInput').click());
+  // 相簿與「系統相機」使用 <label for> 原生觸發；拍照按鈕開啟內建相機
+  $('#btnCamera').addEventListener('click', openCamera);
   $('#camInput').addEventListener('change', onFiles);
   $('#galleryInput').addEventListener('change', onFiles);
 
   async function onFiles(e) {
-    const files = Array.from(e.target.files || []).filter(f => f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(f.name));
+    const files = Array.from(e.target.files || []).filter(f => !f.type || f.type.startsWith('image/') || /\.(jpe?g|png|webp|heic|heif|gif|bmp)$/i.test(f.name));
     e.target.value = '';
     if (!files.length) return;
+    if (!$('#camera').hidden) await closeCamera(true);
     await addFiles(files);
+  }
+
+  /** 由 canvas 建立一頁（偵測邊緣、處理、儲存），回傳 page */
+  async function createPage(canvas) {
+    const detected = Scan.detectCorners(canvas);
+    const corners = detected || Scan.FULL_CORNERS();
+    // 找不到文件邊緣且色彩豐富 → 多半是一般照片，保留原色
+    const filter = !detected && Scan.isColorful(canvas) ? 'color' : settings.defaultFilter;
+    const page = {
+      id: uid(),
+      order: pages.length,
+      src: await Scan.canvasToBlob(canvas, 0.92),
+      srcW: canvas.width,
+      srcH: canvas.height,
+      corners,
+      filter,
+      rotation: 0,
+      created: Date.now(),
+    };
+    await renderPage(page, canvas);
+    await PageStore.put(page);
+    pages.push(page);
+    return page;
+  }
+
+  function afterAdded(ok) {
+    renderList();
+    if (ok) {
+      toast(ok > 1 ? `已加入 ${ok} 頁，點縮圖可調整裁切與效果` : '已加入，點縮圖可調整裁切與效果');
+      requestAnimationFrame(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }));
+    }
   }
 
   async function addFiles(files) {
@@ -123,25 +155,7 @@
       busy(files.length > 1 ? `處理照片 ${i + 1} / ${files.length}…` : '處理照片…');
       await nextFrame();
       try {
-        const canvas = await Scan.loadImage(files[i], 3000);
-        const detected = Scan.detectCorners(canvas);
-        const corners = detected || Scan.FULL_CORNERS();
-        // 找不到文件邊緣且色彩豐富 → 多半是一般照片，保留原色
-        const filter = !detected && Scan.isColorful(canvas) ? 'color' : settings.defaultFilter;
-        const page = {
-          id: uid(),
-          order: pages.length,
-          src: await Scan.canvasToBlob(canvas, 0.92),
-          srcW: canvas.width,
-          srcH: canvas.height,
-          corners,
-          filter,
-          rotation: 0,
-          created: Date.now(),
-        };
-        await renderPage(page, canvas);
-        await PageStore.put(page);
-        pages.push(page);
+        await createPage(await Scan.loadImage(files[i], 3000));
         ok++;
       } catch (err) {
         console.error(err);
@@ -149,10 +163,170 @@
       }
     }
     busy(false);
-    renderList();
-    if (ok) {
-      toast(ok > 1 ? `已加入 ${ok} 頁，點縮圖可調整裁切與效果` : '已加入，點縮圖可調整裁切與效果');
-      requestAnimationFrame(() => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }));
+    afterAdded(ok);
+  }
+
+  // ───────────────────────── 內建相機 ─────────────────────────
+  const cam = { stream: null, track: null, queue: Promise.resolve(), pending: 0, shots: 0, torch: false, thumbUrl: '' };
+  const camVideo = $('#camVideo');
+
+  function camStatus(text) { $('#camStatus').textContent = text; }
+  function camError(text) {
+    $('#camErrorText').textContent = text;
+    $('#camError').hidden = false;
+    $('#camShutter').disabled = true;
+    camStatus('');
+  }
+
+  async function startStream() {
+    const tries = [
+      { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } },
+      { facingMode: { ideal: 'environment' } },
+      true,
+    ];
+    let lastErr;
+    for (const video of tries) {
+      try { return await navigator.mediaDevices.getUserMedia({ video, audio: false }); } catch (err) {
+        lastErr = err;
+        // 權限被拒或硬體問題不需再降級重試
+        if (err.name === 'NotAllowedError' || err.name === 'SecurityError' || err.name === 'NotReadableError') break;
+      }
+    }
+    throw lastErr;
+  }
+
+  async function openCamera() {
+    Object.assign(cam, { shots: 0, torch: false });
+    $('#camCount').textContent = '0';
+    $('#camThumb').hidden = true;
+    $('#camError').hidden = true;
+    $('#camTorch').hidden = true;
+    $('#camTorch').classList.remove('on');
+    $('#camShutter').disabled = true;
+    $('#camera').hidden = false;
+    document.body.style.overflow = 'hidden';
+
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      camError(window.isSecureContext ? '此瀏覽器不支援內建相機，請改用系統相機拍照。'
+        : '目前不是 https 連線，瀏覽器不允許使用內建相機，請改用系統相機拍照。');
+      return;
+    }
+    camStatus('開啟相機中…');
+    try {
+      cam.stream = await startStream();
+      if ($('#camera').hidden) { stopStream(); return; } // 等待權限時使用者已關閉
+      cam.track = cam.stream.getVideoTracks()[0];
+      camVideo.srcObject = cam.stream;
+      await camVideo.play().catch(() => {});
+      const caps = cam.track.getCapabilities ? cam.track.getCapabilities() : {};
+      $('#camTorch').hidden = !caps.torch;
+      if (caps.focusMode && caps.focusMode.includes('continuous')) {
+        cam.track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+      }
+      $('#camShutter').disabled = false;
+      camStatus('對準文件，按下快門（可連續拍多頁）');
+    } catch (err) {
+      console.error(err);
+      const msg = {
+        NotAllowedError: '相機權限被拒絕。請到瀏覽器（或手機設定）允許此網站使用相機，或改用系統相機拍照。',
+        SecurityError: '瀏覽器不允許此頁面使用相機，請改用系統相機拍照。',
+        NotFoundError: '找不到相機裝置。',
+        NotReadableError: '相機正被其他 App 使用中，請關閉其他使用相機的 App 後再試。',
+      }[err.name] || `無法開啟相機（${err.name || ''} ${err.message || ''}），請改用系統相機拍照。`;
+      camError(msg);
+    }
+  }
+
+  function stopStream() {
+    if (cam.stream) cam.stream.getTracks().forEach(t => t.stop());
+    cam.stream = null;
+    cam.track = null;
+    camVideo.srcObject = null;
+  }
+
+  async function closeCamera(silent) {
+    stopStream();
+    $('#camera').hidden = true;
+    document.body.style.overflow = '';
+    if (cam.pending) {
+      busy('處理剛拍的照片…');
+      await cam.queue;
+      busy(false);
+    }
+    if (!silent) afterAdded(cam.shots); else renderList();
+    cam.shots = 0;
+  }
+
+  $('#camClose').addEventListener('click', () => closeCamera());
+  $('#camDone').addEventListener('click', () => closeCamera());
+
+  $('#camTorch').addEventListener('click', async () => {
+    if (!cam.track) return;
+    try {
+      cam.torch = !cam.torch;
+      await cam.track.applyConstraints({ advanced: [{ torch: cam.torch }] });
+      $('#camTorch').classList.toggle('on', cam.torch);
+    } catch { cam.torch = false; toast('此裝置無法開啟閃光燈', true); }
+  });
+
+  $('#camShutter').addEventListener('click', () => {
+    const w = camVideo.videoWidth, h = camVideo.videoHeight;
+    if (!w || !h) return toast('相機尚未就緒', true);
+    const s = Math.min(1, 3000 / Math.max(w, h));
+    const canvas = Scan.makeCanvas(w * s, h * s);
+    canvas.getContext('2d').drawImage(camVideo, 0, 0, canvas.width, canvas.height);
+    // 快門效果
+    const fl = $('#camFlash');
+    fl.classList.add('on');
+    requestAnimationFrame(() => requestAnimationFrame(() => fl.classList.remove('on')));
+    if (navigator.vibrate) navigator.vibrate(30);
+
+    cam.pending++;
+    camStatus(`處理中…（${cam.pending}）`);
+    cam.queue = cam.queue
+      .then(() => createPage(canvas))
+      .then((page) => {
+        cam.shots++;
+        $('#camCount').textContent = cam.shots;
+        if (cam.thumbUrl) URL.revokeObjectURL(cam.thumbUrl);
+        cam.thumbUrl = URL.createObjectURL(page.thumb);
+        $('#camThumb').src = cam.thumbUrl;
+        $('#camThumb').hidden = false;
+      })
+      .catch((err) => { console.error(err); toast(`照片處理失敗：${err.message}`, true); })
+      .finally(() => {
+        cam.pending--;
+        if (!$('#camera').hidden) camStatus(cam.pending ? `處理中…（${cam.pending}）` : `已拍 ${cam.shots} 頁，繼續拍或點左下完成`);
+      });
+  });
+
+  // 切到背景時關閉相機串流，回來時重新開啟
+  document.addEventListener('visibilitychange', () => {
+    if ($('#camera').hidden || !$('#camError').hidden) return;
+    if (document.hidden) stopStream();
+    else if (!cam.stream) {
+      startStream().then((st) => {
+        cam.stream = st; cam.track = st.getVideoTracks()[0];
+        camVideo.srcObject = st; camVideo.play().catch(() => {});
+      }).catch(err => camError(`無法重新開啟相機：${err.message}`));
+    }
+  });
+
+  // ───────────────────────── App 內建瀏覽器提示 ─────────────────────────
+  function checkInAppBrowser() {
+    const ua = navigator.userAgent;
+    const name = /\bLine\//i.test(ua) ? 'LINE' : /FBAN|FBAV|FB_IAB|FBIOS/i.test(ua) ? 'Facebook'
+      : /Instagram/i.test(ua) ? 'Instagram' : /MicroMessenger/i.test(ua) ? '微信' : null;
+    if (!name) return;
+    $('#inappBanner').hidden = false;
+    if (name === 'LINE') {
+      const u = new URL(location.href);
+      u.searchParams.set('openExternalBrowser', '1');
+      $('#inappOpen').href = u.toString();
+      $('#inappOpen').hidden = false;
+      $('#inappText').textContent = '目前在 LINE 內建瀏覽器中，相機與分享可能無法使用，建議改用手機瀏覽器開啟。';
+    } else {
+      $('#inappText').textContent = `目前在 ${name} 內建瀏覽器中，相機與分享可能無法使用。請點右上角「⋯」選擇「在瀏覽器中開啟」。`;
     }
   }
 
@@ -668,6 +842,7 @@
 
   // ───────────────────────── 啟動 ─────────────────────────
   async function init() {
+    checkInAppBrowser();
     const paired = autoPairFromUrl();
     try {
       pages = await PageStore.all();
@@ -687,7 +862,7 @@
   }
 
   // 供測試使用
-  window.__app = { addFiles, get pages() { return pages; } };
+  window.__app = { addFiles, openCamera, closeCamera, get pages() { return pages; } };
 
   init();
 })();
